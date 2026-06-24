@@ -1,0 +1,92 @@
+<mujoco model="single_joint_arm">
+  <!--
+    Project 1 — Single-joint position control.
+    Goal: command one hinge to an angle and HOLD it against gravity.
+
+    This file only DESCRIBES the world (the "HTML of physics").
+    The control logic — your P -> PI -> PID loop — lives in Python,
+    NOT here. This XML gives you a joint to drive and a motor to drive it with.
+
+    Reference config (qpos = 0): the arm sticks straight out along +X,
+    horizontal. That is the worst case for gravity (max torque arm), so
+    "hold it level" and "go to 45 deg" are both real fights against gravity.
+    Let physics run with the motor off and it flops down to hang at -90 deg
+    -> that is Tier 0 of your completion ladder.
+  -->
+
+  <!-- angle="degree": you write/read angles in degrees in THIS file.
+       Note: in Python, qpos is always RADIANS. -->
+  <compiler angle="degree"/>
+
+  <!-- integrator="implicitfast": far more stable than the default (Euler) when a
+       stiff control torque is pushing the joint. If your controller makes the arm
+       BUZZ/jitter every step, that buzz is Euler going unstable, not the model.
+       implicitfast usually removes it outright. -->
+  <option gravity="0 0 -9.81" timestep="0.002" integrator="implicitfast">
+    <!-- contacts OFF: this is a free pendulum driven by a motor; nothing here is
+         supposed to touch anything. This also makes it IMPOSSIBLE for a decorative
+         shape to collide with the arm and jam it (the bug that made it buzz). -->
+    <flag contact="disable"/>
+  </option>
+
+  <!-- a little visual polish so it reads well on camera -->
+  <visual>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.3 0.3 0.3"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0"
+             width="512" height="512"/>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.2 0.3 0.4" rgb2="0.1 0.15 0.2"
+             width="512" height="512"/>
+    <material name="grid" texture="grid" texrepeat="8 8" reflectance="0.2"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0 0 2" dir="0 0 -1" diffuse="0.8 0.8 0.8"/>
+
+    <!-- the ground: a static plane, just so we can see the scene -->
+    <geom name="floor" type="plane" size="3 3 0.1" material="grid"/>
+
+    <!-- Decoration only (contacts are disabled above). The OLD version put a tall
+         post right where the arm pivots, so the arm jammed against it and buzzed.
+         Now: a motor "hub" cylinder ON the hinge (Y) axis, plus a stand set back
+         along -Y. Both sit OUT of the arm's swing plane (the X-Z plane), so even
+         with contacts on they'd never touch the arm. -->
+    <geom name="hub" type="cylinder" fromto="0 -0.06 0.6  0 0.06 0.6" size="0.05"
+          rgba="0.5 0.5 0.5 1"/>
+    <geom name="stand" type="box" pos="0 -0.1 0.3" size="0.03 0.03 0.3"
+          rgba="0.4 0.4 0.4 1"/>
+
+    <!-- THE moving part. One body, one hinge -> one degree of freedom. -->
+    <body name="arm" pos="0 0 0.6">
+      <!-- hinge spinning about the Y axis: the arm swings in the X-Z plane,
+           which is the plane gravity acts in. armature + small damping keep
+           the sim numerically calm so YOUR controller is what's being tested. -->
+      <!-- armature = reflected motor/gearbox inertia. Real geared joints have it,
+           which is WHY they feel solid instead of twitchy. Raised from 0.01 -> 0.05
+           to smooth stiff control. Tune it down toward 0 to make the arm "lighter"
+           and harder to hold steady. damping = passive friction in the joint. -->
+      <joint name="hinge" type="hinge" axis="0 1 0" damping="0.2" armature="0.05"/>
+
+      <!-- the link: a capsule from the pivot out to +X, ~0.4 m long, ~1 kg -->
+      <geom name="link" type="capsule" fromto="0 0 0  0.4 0 0" size="0.03"
+            mass="1.0" rgba="0.8 0.3 0.3 1"/>
+
+      <!-- a mass at the tip so gravity torque is meaningful and the motion is easy to watch -->
+      <geom name="tip" type="sphere" pos="0.4 0 0" size="0.05"
+            mass="0.5" rgba="0.9 0.7 0.2 1"/>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <!-- A PLAIN torque motor on the hinge. ctrl = torque in N*m.
+         This is deliberate: a <position> actuator would hide MuJoCo's own
+         built-in PD and there'd be nothing to learn. You compute the torque
+         in Python (error -> P -> PID) and write it to data.ctrl[0].
+         At horizontal, gravity needs ~ (1.0*0.2 + 0.5*0.4)*9.81 ~= 3.9 N*m,
+         so +/-10 leaves plenty of headroom. -->
+    <motor name="motor" joint="hinge" gear="1" ctrlrange="-10 10"/>
+  </actuator>
+</mujoco>

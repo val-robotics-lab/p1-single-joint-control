@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PID, explained on Project 1's joint</title>
+<style>
+  :root{
+    --bg:#0e1116; --panel:#161b22; --panel2:#1b222c; --line:#2a323d;
+    --text:#e6edf3; --muted:#9aa7b4;
+    --P:#4aa3ff;   /* Proportional  - blue   */
+    --I:#3ecf8e;   /* Integral      - green  */
+    --D:#ff9f43;   /* Derivative    - orange */
+    --target:#c0c8d0; --grav:#ff5d6c;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font:13.5px/1.45 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;
+    padding:14px;
+  }
+  h1{font-size:18px;margin:0 0 2px}
+  .sub{color:var(--muted);margin:0 0 10px;max-width:860px;font-size:12.5px}
+  .grid{display:grid;grid-template-columns:minmax(300px,1.05fr) minmax(260px,.95fr);gap:10px;align-items:stretch}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px}
+  .panel h2{font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:0 0 7px}
+  canvas{display:block;width:100%;border-radius:8px;background:var(--panel2)}
+  .full{grid-column:1 / -1}
+  /* equation */
+  .eq{font-size:16px;text-align:center;margin:2px 0 9px;font-family:"SF Mono",Consolas,monospace}
+  .eq b{padding:1px 6px;border-radius:6px}
+  .eqP{color:var(--P)} .eqI{color:var(--I)} .eqD{color:var(--D)}
+  .terms{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+  .term{border-left:3px solid;padding:7px 9px;background:var(--panel2);border-radius:0 8px 8px 0}
+  .term.P{border-color:var(--P)} .term.I{border-color:var(--I)} .term.D{border-color:var(--D)}
+  .term .h{font-weight:600;margin-bottom:2px;font-size:12.5px}
+  .term .q{color:var(--muted);font-size:12px}
+  /* controls */
+  .row{display:flex;align-items:center;gap:9px;margin:6px 0}
+  .row label{width:78px;color:var(--muted);font-variant-numeric:tabular-nums;font-size:12.5px}
+  .row input[type=range]{flex:1}
+  .row .val{width:58px;text-align:right;font-family:"SF Mono",Consolas,monospace;font-variant-numeric:tabular-nums;font-size:12.5px}
+  .k.P{accent-color:var(--P)} .k.I{accent-color:var(--I)} .k.D{accent-color:var(--D)}
+  .btns{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+  button{
+    background:var(--panel2);color:var(--text);border:1px solid var(--line);
+    padding:6px 10px;border-radius:7px;cursor:pointer;font-size:12.5px;font-weight:600
+  }
+  button:hover{border-color:#3d4754}
+  button.active{background:#243140;border-color:#3a4a5c}
+  .pill{font-family:"SF Mono",Consolas,monospace;font-variant-numeric:tabular-nums}
+  .readout{display:flex;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:12px;margin-top:7px}
+  .readout b{color:var(--text)}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;margin-bottom:7px}
+  .legend span{display:flex;align-items:center;gap:6px;color:var(--muted)}
+  .sw{width:14px;height:3px;border-radius:2px;display:inline-block}
+  .note{color:var(--muted);font-size:11.5px;margin:7px 0}
+  code{background:#0b0e13;padding:1px 5px;border-radius:5px;color:#cdd9e5}
+</style>
+</head>
+<body>
+
+<h1>PID, on Project 1's joint</h1>
+<p class="sub">
+  Same setup as your MuJoCo file &mdash; one hinge, a &plusmn;10&nbsp;N&middot;m motor, gravity pulling the arm down.
+  The job: <b>hold a pose against gravity</b>. Pick a preset, then watch what each term does.
+</p>
+
+<div class="grid">
+
+  <!-- LEFT: the physical joint -->
+  <div class="panel">
+    <h2>The joint</h2>
+    <canvas id="arm" width="480" height="300"></canvas>
+    <div class="readout">
+      <span>angle <b id="rAngle" class="pill">0&deg;</b></span>
+      <span>target <b id="rTarget" class="pill">45&deg;</b></span>
+      <span>error <b id="rErr" class="pill">0&deg;</b></span>
+      <span>torque <b id="rTau" class="pill">0.0</b>/10 N&middot;m</span>
+    </div>
+    <div class="note">Grey ghost = target. Red arrow = gravity. The gap between the arms is the error.</div>
+  </div>
+
+  <!-- RIGHT of animation: presets + gains -->
+  <div class="panel">
+    <h2>Try a preset, then tune</h2>
+    <div class="btns">
+      <button data-preset="P">P only</button>
+      <button data-preset="PD">P + D</button>
+      <button data-preset="PI">P + I</button>
+      <button data-preset="PID">P + I + D</button>
+    </div>
+    <div class="btns">
+      <button id="bKick">Disturbance</button>
+      <button id="bPause">Pause</button>
+      <button id="bReset">Reset</button>
+    </div>
+    <div class="note" id="hint">Start with <b>P only</b> &mdash; it reaches toward 45&deg; but parks short. That gap is steady-state error.</div>
+    <div class="row"><label>Target</label><input id="sTarget" class="k" type="range" min="-90" max="90" step="1" value="45"><span class="val" id="vTarget">45&deg;</span></div>
+    <div class="row"><label style="color:var(--P)">K<sub>p</sub> (P)</label><input id="sKp" class="k P" type="range" min="0" max="40" step="0.5" value="12"><span class="val" id="vKp">12.0</span></div>
+    <div class="row"><label style="color:var(--I)">K<sub>i</sub> (I)</label><input id="sKi" class="k I" type="range" min="0" max="30" step="0.5" value="0"><span class="val" id="vKi">0.0</span></div>
+    <div class="row"><label style="color:var(--D)">K<sub>d</sub> (D)</label><input id="sKd" class="k D" type="range" min="0" max="6" step="0.1" value="0"><span class="val" id="vKd">0.0</span></div>
+  </div>
+
+  <!-- FULL: what the terms mean -->
+  <div class="panel full">
+    <h2>The control law</h2>
+    <div class="eq">
+      torque =
+      <b class="eqP">K<sub>p</sub>&middot;e</b> +
+      <b class="eqI">K<sub>i</sub>&middot;&int;e&nbsp;dt</b> +
+      <b class="eqD">K<sub>d</sub>&middot;de/dt</b>
+    </div>
+    <div class="terms">
+      <div class="term P">
+        <div class="h" style="color:var(--P)">P &middot; &ldquo;how far off am I right now?&rdquo;</div>
+        <div class="q">Pushes harder the further off it is. Alone, it parks below target &mdash; it needs a standing error just to hold gravity.</div>
+      </div>
+      <div class="term I">
+        <div class="h" style="color:var(--I)">I &middot; &ldquo;how long have I been off?&rdquo;</div>
+        <div class="q">Sums the error over time until it builds enough torque to cancel gravity. This is what kills the sag.</div>
+      </div>
+      <div class="term D">
+        <div class="h" style="color:var(--D)">D &middot; &ldquo;how fast am I moving?&rdquo;</div>
+        <div class="q">Pushes back against the joint&rsquo;s speed &mdash; a shock absorber. Tames overshoot and ringing.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- FULL: angle plot -->
+  <div class="panel full">
+    <h2>Angle vs. target over time</h2>
+    <div class="legend">
+      <span><i class="sw" style="background:var(--target)"></i>target</span>
+      <span><i class="sw" style="background:#7fd1ff"></i>actual angle</span>
+    </div>
+    <canvas id="plot" width="1080" height="150"></canvas>
+  </div>
+
+  <!-- FULL: term contributions -->
+  <div class="panel full">
+    <h2>What each term is contributing to the torque (N&middot;m)</h2>
+    <div class="legend">
+      <span><i class="sw" style="background:var(--P)"></i>P</span>
+      <span><i class="sw" style="background:var(--I)"></i>I</span>
+      <span><i class="sw" style="background:var(--D)"></i>D</span>
+      <span><i class="sw" style="background:var(--text)"></i>total (clamped &plusmn;10)</span>
+      <span><i class="sw" style="background:var(--grav)"></i>gravity load it must cancel</span>
+    </div>
+    <canvas id="bars" width="1080" height="118"></canvas>
+  </div>
+
+</div>
+
+<script>
+(() => {
+  // ---- physics, matched to single_joint.xml ----
+  const I_moment = 0.18;     // arm+tip+armature inertia about hinge (kg m^2)
+  const damping  = 0.2;      // joint damping from XML
+  const GRAV      = 3.924;   // m*g*r summed = (1.0*0.2 + 0.5*0.4)*9.81  -> N*m at horizontal
+  const TAU_MAX   = 10;      // motor ctrlrange
+  const H         = 0.003;   // physics sub-step (s)
+  const SUBSTEPS  = 6;       // per animation frame ~= 18 ms simulated
+  const INT_CLAMP = 6;       // anti-windup on the integral (rad*s)
+
+  // ---- state ----
+  let theta = 0;             // rad, 0 = horizontal +X (worst case for gravity), matches qpos=0
+  let omega = 0;             // rad/s
+  let integral = 0;
+  let target = rad(45);
+  let Kp = 12, Ki = 0, Kd = 0;
+  let paused = false;
+  let last = { P:0, I:0, D:0, tau:0, grav:0, err:0 };
+
+  // rolling history for the plot (seconds)
+  const WINDOW = 7;          // s shown
+  const hist = [];           // {t, ang, tgt}
+  let simT = 0;
+
+  // ---- helpers ----
+  function rad(d){ return d*Math.PI/180; }
+  function deg(r){ return r*180/Math.PI; }
+  function clamp(x,a,b){ return x<a?a:x>b?b:x; }
+  const $ = id => document.getElementById(id);
+
+  // ---- one physics step ----
+  function step(h){
+    const err   = target - theta;
+    integral    = clamp(integral + err*h, -INT_CLAMP, INT_CLAMP);
+    const deriv = -omega;                 // derivative on measurement: the joint's own speed
+    let tP = Kp*err, tI = Ki*integral, tD = Kd*deriv;
+    let tau = clamp(tP + tI + tD, -TAU_MAX, TAU_MAX);
+    const tauGrav = -GRAV*Math.cos(theta);   // pulls toward -90 (hanging); 0 when straight down
+    const alpha = (tau + tauGrav - damping*omega) / I_moment;
+    omega += alpha*h;
+    theta += omega*h;
+    simT  += h;
+    last = { P:tP, I:tI, D:tD, tau, grav:tauGrav, err };
+  }
+
+  // ---- draw the arm ----
+  const arm = $('arm'), ax = arm.getContext('2d');
+  function drawArm(){
+    const w = arm.width, h = arm.height;
+    ax.clearRect(0,0,w,h);
+    const px = w*0.5, py = h*0.44, L = 118;
+    // floor + stand hint
+    ax.strokeStyle = '#222b36'; ax.lineWidth = 1;
+    for(let i=0;i<=8;i++){ ax.beginPath(); ax.moveTo(0,py+ i*16); ax.lineTo(w,py+i*16); ax.globalAlpha=.25; ax.stroke(); }
+    ax.globalAlpha = 1;
+    // ghost target arm
+    const tgx = px + L*Math.cos(-target), tgy = py - L*Math.sin(-target); // screen: angle measured so + is up
+    // NOTE: in screen we negate because +theta about +Y in the sim swings the arm DOWN.
+    drawLink(px,py, px + L*Math.cos(-target), py - L*Math.sin(-target), 'rgba(192,200,208,.30)', 10, 'rgba(192,200,208,.30)');
+    // actual arm
+    const ex = px + L*Math.cos(-theta), ey = py - L*Math.sin(-theta);
+    drawLink(px,py, ex,ey, '#cf5040', 12, '#e9b53a');
+    // gravity arrow at the tip
+    ax.strokeStyle = getCSS('--grav'); ax.fillStyle = getCSS('--grav'); ax.lineWidth = 2;
+    ax.beginPath(); ax.moveTo(ex,ey); ax.lineTo(ex,ey+34); ax.stroke();
+    ax.beginPath(); ax.moveTo(ex-5,ey+28); ax.lineTo(ex,ey+36); ax.lineTo(ex+5,ey+28); ax.fill();
+    // hub
+    ax.fillStyle = '#5a6573'; ax.beginPath(); ax.arc(px,py,9,0,7); ax.fill();
+    // angle labels at pivot
+    ax.fillStyle = getCSS('--muted'); ax.font = '12px monospace';
+    ax.fillText('0°', px+L+6, py+4);
+  }
+  function drawLink(x0,y0,x1,y1,col,wd,tip){
+    ax.strokeStyle = col; ax.lineWidth = wd; ax.lineCap = 'round';
+    ax.beginPath(); ax.moveTo(x0,y0); ax.lineTo(x1,y1); ax.stroke();
+    ax.fillStyle = tip; ax.beginPath(); ax.arc(x1,y1,10,0,7); ax.fill();
+  }
+
+  // ---- draw the time plot ----
+  const plot = $('plot'), px = plot.getContext('2d');
+  function drawPlot(){
+    const w = plot.width, h = plot.height, padL = 40, padR = 10, padT = 10, padB = 18;
+    px.clearRect(0,0,w,h);
+    const yMin = -100, yMax = 100;
+    const Y = a => padT + (1-(a-yMin)/(yMax-yMin))*(h-padT-padB);
+    // grid + axis labels
+    px.strokeStyle = '#222b36'; px.fillStyle = getCSS('--muted'); px.font='11px monospace'; px.lineWidth=1;
+    for(const v of [-90,-45,0,45,90]){
+      const y = Y(v);
+      px.globalAlpha=.5; px.beginPath(); px.moveTo(padL,y); px.lineTo(w-padR,y); px.stroke(); px.globalAlpha=1;
+      px.fillText((v>0?'+':'')+v+'°', 4, y+3);
+    }
+    if(hist.length<2) return;
+    const t0 = simT - WINDOW;
+    const X = t => padL + clamp((t-t0)/WINDOW,0,1)*(w-padL-padR);
+    // target (dashed)
+    px.setLineDash([6,5]); px.strokeStyle = getCSS('--target'); px.lineWidth=1.5;
+    px.beginPath();
+    hist.forEach((p,i)=>{ const x=X(p.t),y=Y(deg(p.tgt)); i?px.lineTo(x,y):px.moveTo(x,y); });
+    px.stroke(); px.setLineDash([]);
+    // actual angle
+    px.strokeStyle = '#7fd1ff'; px.lineWidth=2;
+    px.beginPath();
+    hist.forEach((p,i)=>{ const x=X(p.t),y=Y(deg(p.ang)); i?px.lineTo(x,y):px.moveTo(x,y); });
+    px.stroke();
+  }
+
+  // ---- draw the term-contribution bars ----
+  const bars = $('bars'), bx = bars.getContext('2d');
+  function drawBars(){
+    const w = bars.width, h = bars.height;
+    bx.clearRect(0,0,w,h);
+    const rows = [
+      {k:'P', v:last.P, c:getCSS('--P')},
+      {k:'I', v:last.I, c:getCSS('--I')},
+      {k:'D', v:last.D, c:getCSS('--D')},
+      {k:'total', v:last.tau, c:getCSS('--text')},
+    ];
+    const padL=70, padR=70, midGap=10;
+    const x0 = padL, x1 = w-padR, cx = (x0+x1)/2;
+    const range = TAU_MAX;
+    const X = v => cx + clamp(v,-range,range)/range * (x1-x0)/2;
+    const rh = (h-20)/rows.length, top=10;
+    // zero line + scale
+    bx.strokeStyle='#39434f'; bx.lineWidth=1;
+    bx.beginPath(); bx.moveTo(cx,4); bx.lineTo(cx,h-4); bx.stroke();
+    bx.fillStyle=getCSS('--muted'); bx.font='11px monospace';
+    bx.fillText('0', cx-3, h-1); bx.fillText('-10', x0-2, h-1); bx.fillText('+10', x1-14, h-1);
+    rows.forEach((r,i)=>{
+      const y = top + i*rh + 4, bh = rh-14;
+      // bar from center
+      bx.fillStyle = r.c;
+      const xv = X(r.v);
+      bx.fillRect(Math.min(cx,xv), y, Math.abs(xv-cx), bh);
+      // label
+      bx.fillStyle = r.c==getCSS('--text')?getCSS('--text'):r.c;
+      bx.font = '13px -apple-system,sans-serif';
+      bx.fillText(r.k, 8, y+bh/2+4);
+      bx.fillStyle = getCSS('--muted'); bx.font='12px monospace';
+      bx.fillText(r.v.toFixed(2), x1+8, y+bh/2+4);
+    });
+    // gravity marker on the total row
+    const gy = top + 3*rh + 4, gbh = (h-20)/rows.length-14;
+    const gx = X(-last.grav); // torque the controller must supply to cancel gravity = -grav
+    bx.strokeStyle = getCSS('--grav'); bx.lineWidth=2;
+    bx.beginPath(); bx.moveTo(gx, gy-3); bx.lineTo(gx, gy+gbh+3); bx.stroke();
+  }
+
+  // ---- css var reader ----
+  const css = getComputedStyle(document.documentElement);
+  function getCSS(v){ return css.getPropertyValue(v).trim(); }
+
+  // ---- readouts ----
+  function drawReadouts(){
+    $('rAngle').textContent = deg(theta).toFixed(1)+'°';
+    $('rTarget').textContent = deg(target).toFixed(0)+'°';
+    $('rErr').textContent = deg(last.err).toFixed(1)+'°';
+    $('rTau').textContent = last.tau.toFixed(1);
+  }
+
+  // ---- main loop ----
+  function frame(){
+    if(!paused){
+      for(let i=0;i<SUBSTEPS;i++) step(H);
+      hist.push({t:simT, ang:theta, tgt:target});
+      while(hist.length && hist[0].t < simT-WINDOW) hist.shift();
+    }
+    drawArm(); drawPlot(); drawBars(); drawReadouts();
+    requestAnimationFrame(frame);
+  }
+
+  // ---- controls ----
+  function wire(id, valId, fmt, set){
+    const s=$(id), v=$(valId);
+    const upd=()=>{ set(parseFloat(s.value)); v.textContent=fmt(parseFloat(s.value)); };
+    s.addEventListener('input', ()=>{ upd(); clearPreset(); }); upd();
+  }
+  wire('sTarget','vTarget', x=>x.toFixed(0)+'°', x=>target=rad(x));
+  wire('sKp','vKp', x=>x.toFixed(1), x=>Kp=x);
+  wire('sKi','vKi', x=>x.toFixed(1), x=>Ki=x);
+  wire('sKd','vKd', x=>x.toFixed(1), x=>Kd=x);
+
+  const presets = {
+    P:  {Kp:12, Ki:0,  Kd:0,   hint:'<b>P only</b> — pulls toward 45° but parks short. That gap is <b>steady-state error</b>, and it can ring on the way.'},
+    PD: {Kp:12, Ki:0,  Kd:2.0, hint:'<b>P + D</b> — D brakes the ringing, but the sag is still there. D only damps; it can’t remove the offset.'},
+    PI: {Kp:12, Ki:10, Kd:0,   hint:'<b>P + I</b> — the integral builds until it cancels gravity, so it reaches 45° — but with no damping it overshoots.'},
+    PID:{Kp:12, Ki:10, Kd:2.0, hint:'<b>P + I + D</b> — P pulls, I erases the sag, D smooths the approach. Reaches and holds. That’s your Tier 3.'},
+  };
+  let activeBtn=null;
+  document.querySelectorAll('[data-preset]').forEach(b=>{
+    b.addEventListener('click', ()=>{
+      const p=presets[b.dataset.preset];
+      setSlider('sKp','vKp',p.Kp,x=>x.toFixed(1),v=>Kp=v);
+      setSlider('sKi','vKi',p.Ki,x=>x.toFixed(1),v=>Ki=v);
+      setSlider('sKd','vKd',p.Kd,x=>x.toFixed(1),v=>Kd=v);
+      integral=0; $('hint').innerHTML=p.hint;
+      if(activeBtn)activeBtn.classList.remove('active'); activeBtn=b; b.classList.add('active');
+    });
+  });
+  function setSlider(id,vid,val,fmt,set){ const s=$(id); s.value=val; $(vid).textContent=fmt(val); set(val); }
+  function clearPreset(){ if(activeBtn){activeBtn.classList.remove('active'); activeBtn=null;} }
+
+  $('bKick').addEventListener('click', ()=>{ omega += 6; });   // shove the joint, watch it recover
+  $('bReset').addEventListener('click', ()=>{ theta=0; omega=0; integral=0; hist.length=0; simT=0; });
+  $('bPause').addEventListener('click', e=>{ paused=!paused; e.target.textContent = paused?'Resume':'Pause'; });
+
+  // start on the P-only story
+  document.querySelector('[data-preset="P"]').click();
+  $('sTarget').value=45; $('vTarget').textContent='45°'; target=rad(45);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
